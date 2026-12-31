@@ -1,0 +1,108 @@
+#!/bin/bash
+set -eo pipefail
+self=$(readlink -f "$0")
+root=$(dirname "$self")
+cmd=${1:-help}
+if (( $# )); then shift; fi
+if [[ $cmd == help || $cmd == --help ]]; then
+  cat <<'HELP'
+mockway build      编译独立用户工作区
+mockway doctor     检查软件、六轴模型和模拟硬件
+mockway sim        六轴模拟 + 本机 Web  http://127.0.0.1:8080/
+mockway rviz       同上，另开 RViz MotionPlanning
+mockway status     检查当前模拟控制器和关节反馈
+mockway jog        模拟键盘点动
+mockway gravity    网页标定与重力补偿（默认模拟；--port PORT 只读；--allow-output 另需现场授权）
+mockway scan PORT  达妙 1..6 状态查询（不使能）
+mockway zero PORT --at-urdf-zero  在已对齐姿态采集软件零点
+mockway real --enable-six         仅经校验与确认后启动实机位置控制
+mockway manual     显示中文手册路径
+HELP
+  exit 0
+fi
+if [[ $cmd == manual ]]; then echo "$root/manual.html"; exit 0; fi
+if (( EUID == 0 )); then echo "请以普通用户运行 mockway。" >&2; exit 1; fi
+
+# Discard inherited Python / ROS overlays for the standard apt installation.
+if [[ ${MOCKWAY_CURRENT_ROS:-0} != 1 ]]; then
+  export PATH=/usr/bin:/bin
+  unset PYTHONPATH PYTHONHOME VIRTUAL_ENV CONDA_PREFIX AMENT_PREFIX_PATH COLCON_PREFIX_PATH \
+    CMAKE_PREFIX_PATH LD_LIBRARY_PATH PKG_CONFIG_PATH ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION \
+    RMW_IMPLEMENTATION QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH CC CXX
+  source /opt/ros/jazzy/setup.bash
+fi
+[[ $ROS_DISTRO == jazzy ]] || { echo "需要 ROS 2 Jazzy"; exit 1; }
+export LC_ALL=C.UTF-8 PYTHONNOUSERSITE=1 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+unset ROS_LOCALHOST_ONLY ROS_STATIC_PEERS ROS_DISCOVERY_SERVER
+export ROS_DOMAIN_ID=${MOCKWAY_SIM_DOMAIN:-64}
+[[ $ROS_DOMAIN_ID =~ ^[0-9]{1,2}$ && $ROS_DOMAIN_ID != 65 ]] || { echo "模拟域选 0..99，65 保留给实机"; exit 1; }
+unset MOCKWAY_ARMED MOCKWAY_CALIBRATION
+export MOCKWAY_HTTP_PORT=${MOCKWAY_HTTP_PORT:-8080}
+cfg="$HOME/.config/mockway-ros2"
+export MOCKWAY_UI_CONFIG="$cfg/web.json"
+mkdir -p "$cfg"
+case "$cmd" in
+  sim|rviz|gravity|real|scan|zero)
+    exec 9>"$cfg/control.lock"
+    flock -n 9 || { echo "另一个 Mockway 控制进程正在运行，请先停止。"; exit 2; };;
+esac
+ws=${MOCKWAY_WS:-"$HOME/.local/share/mockway-ros2/jazzy"}
+case "$cmd" in
+  scan|zero) exec python3 "$root/commission.py" "$cmd" "$@";;
+  build)
+    [[ $ws == /* && ! $ws =~ [[:space:]] ]] || { echo "请指定无空格的绝对工作区路径 MOCKWAY_WS"; exit 1; }
+    mkdir -p "$ws"
+    cd "$ws"
+    export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-1}
+    colcon build --base-paths "$root/src" --merge-install --executor sequential \
+      --cmake-args -DBUILD_TESTING=OFF -DMOCKWAY_BUILD_UI=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -Wno-dev --no-warn-unused-cli -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
+    cp "$root/manifest.sha256" "$ws/built.sha256"
+    exec "$self" doctor;;
+esac
+if [[ ! -f "$ws/install/local_setup.bash" ]] || ! cmp -s "$root/manifest.sha256" "$ws/built.sha256"; then
+  echo "未构建或安装文件已更新，请先运行 mockway build" >&2; exit 1
+fi
+source "$ws/install/local_setup.bash"
+launch=(ros2 launch mockway_bringup bringup.launch.py)
+case "$cmd" in
+  doctor)
+    python3 -c 'import pinocchio, rclpy, serial; print("Pinocchio", pinocchio.__version__)'
+    (cd "$root" && sha256sum --quiet -c manifest.sha256)
+    for pkg in mockway_bringup mockway_description mockway_moveit_servo moveit_mockway_config mockway_lua_moveit dmmotor_hardware_interface moveit_ros_move_group moveit_servo controller_manager joint_state_broadcaster joint_trajectory_controller; do
+      ros2 pkg prefix "$pkg" >/dev/null
+    done
+    test -s "$ws/install/share/mockway_lua_moveit/dist/index.html"
+    xacro "$ws/install/share/moveit_mockway_config/config/mockway_description.urdf.xacro" |
+      python3 -c 'import sys, xml.etree.ElementTree as ET
+u=ET.parse(sys.stdin)
+assert u.findtext("ros2_control/hardware/plugin")=="mock_components/GenericSystem"
+assert [j.get("name") for j in u.findall("ros2_control/joint")]==[f"joint{i}" for i in range(1,7)]
+lim = u.find("joint[@name=\"joint1\"]/limit")
+assert -3.14 <= float(lim.get("lower")) < 0 < float(lim.get("upper")) <= 3.14
+print("OK: Jazzy / 6 joints / J1 +/-3.14 rad / GenericSystem / Web. 未访问串口。")'
+    ;;
+  gravity)
+    export ROS_DOMAIN_ID=66
+    exec python3 -B "$root/gravity.py" "$@";;
+  sim|rviz)
+    rviz=false
+    if [[ $cmd == rviz ]]; then rviz=true; fi
+    echo "SIM / ROS_DOMAIN_ID=$ROS_DOMAIN_ID / http://127.0.0.1:$MOCKWAY_HTTP_PORT/"
+    exec "${launch[@]}" use_mock_hardware:=true with_rviz:="$rviz" with_lua:=true;;
+  status)
+    ros2 control list_controllers
+    timeout 12 ros2 topic echo /joint_states --once;;
+  jog) exec ros2 run mockway_moveit_servo keyboard_joint_jog.py;;
+  real)
+    [[ $# == 1 && $1 == --enable-six && -t 0 ]] || { echo "实机默认锁定，先阅读手册。"; exit 2; }
+    export ROS_DOMAIN_ID=65
+    export MOCKWAY_CALIBRATION="$cfg/arm.json"
+    python3 "$root/commission.py" check
+    echo "即将使能六轴。须确认固定、支撑、防坠、硬急停、看门狗、方向和限位。"
+    read -r -p '现场确认后输入 ENABLE-6 : ' answer
+    [[ $answer == ENABLE-6 ]] || exit 2
+    export MOCKWAY_ARMED=ENABLE-6
+    exec "${launch[@]}" use_mock_hardware:=false with_rviz:=true with_lua:=false;;
+  *) echo "未知命令，请运行 mockway help"; exit 2;;
+esac

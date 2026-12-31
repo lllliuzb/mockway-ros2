@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockway 六轴机械臂 | Ubuntu 安装与控制手册</title>
+<style>
+*{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;color:#172e34;font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif;background:#fff}
+main,header,footer{max-width:970px;margin:auto;padding:26px 36px}header{padding-bottom:0;border-top:7px solid #008577}
+h1,h2,h3,p,figure{margin:0 0 14px}h1{font-size:34px;line-height:1.32}h2{font-size:24px;border-top:1px solid #b6cbcb;padding-top:22px;margin-top:30px}h3{font-size:18px;margin-top:20px}b,h3,a,.tag{color:#026c66}a{text-underline-offset:4px}
+nav{display:flex;gap:8px 22px;flex-wrap:wrap;border-bottom:1px solid #b6cbcb;padding:10px 0 16px}nav a{text-decoration:none;font-weight:600}
+.tag,figcaption,footer{font-size:14px}figcaption,footer{color:#52656b}figure{margin-top:18px}img{display:block;width:100%;max-height:470px;object-fit:contain;object-position:left center;margin-bottom:6px}img.small{width:420px;max-width:100%}
+code,pre{font:14px/1.65 Consolas,monospace;overflow-wrap:anywhere}code{background:#eff5f4;padding:2px 4px}pre{background:#143639;color:#edfffa;white-space:pre-wrap;padding:16px;border-radius:5px}aside{border-left:4px solid #cc781f;background:#fff5e3;color:#773c13;padding:12px 16px;margin:16px 0}
+table{width:100%;border-collapse:collapse;margin:12px 0 20px;font-size:15px}td,th{padding:8px 10px;border-bottom:1px solid #d5e1e0;vertical-align:top;text-align:left;overflow-wrap:anywhere}th{background:#e1f2ef}td:first-child{width:30%}
+ol,ul{padding-left:22px}li{margin-bottom:8px}
+@media(max-width:600px){main,header,footer{padding:18px}h1{font-size:26px}h2{font-size:21px}td,th{padding:6px 4px}table{table-layout:fixed}}
+@media print{@page{size:A4;margin:16mm}body{font-size:10.5pt}main,header,footer{padding:0}nav{display:none}h2,h3{break-after:avoid}tr,figure,aside,pre{break-inside:avoid}pre{background:transparent;color:#172e34;border:1px solid #9cb6b5}img{max-height:92mm}a{color:#172e34}}
+</style>
+<header>
+<p class="tag">MOCKWAY ROBOTICS　/　ROS 2 JAZZY　/　1.1.0-1</p>
+<h1>六轴机械臂安装与控制手册</h1>
+<p>Ubuntu 24.04 · MoveIt 2 · ros2_control · 达妙 USB-CAN</p>
+<nav><a href="#start">安装</a><a href="#sim">模拟控制</a><a href="#arch">系统组成</a><a href="#zero">实机检查</a><a href="#gravity">标定与补偿</a><a href="#real">位置控制</a><a href="#fix">排错与卸载</a></nav>
+</header>
+<main>
+<p><b>首次使用：</b>不接电机即可完成安装、查看模型和执行模拟轨迹。先在模拟界面把 J1 从 0° 移到 5° 并返回，再考虑独立的实机验收。</p>
+<aside>此版本是本地改编版。实机驱动未通过真机验收，六个 ID 和电机组合是待核对的假设。安装不会使能、找零或启动重力补偿。不要把模拟成功当作真机安全结论。</aside>
+<figure><img src="../../doc/img/cover.jpg" alt="Mockway 开源项目机械臂外观"><figcaption>项目参考图。请根据实际装配核对连杆、底座、走线和末端负载。</figcaption></figure>
+<h2 id="start">01　安装与自检</h2>
+<p>使用 Ubuntu 24.04 普通账户，准备网络、sudo 权限和足够的编译空间。目标为 amd64 或 arm64，当前验证环境是 x86_64 的 WSL Ubuntu。原生 Ubuntu 更适合实机调试。WSL 运行 RViz 需要图形显示支持。下载文件名如被浏览器改动，以下命令以实际路径为准。</p>
+<h3>推荐：只需一个 .run 文件</h3>
+<p>进入下载目录，打开终端，执行下面一行。输入 sudo 密码时终端不显示字符是正常现象。</p>
+<pre>bash mockway-ros2_1.1.0-1_ubuntu24.04.run</pre>
+<p>脚本校验内嵌 .deb，在需要时开启 Universe、配置 ROS 2 软件源，安装依赖与工程源码，再以当前用户编译和检查。没有开机服务，不改 .bashrc，不需要激活 Python 虚拟环境。前端已经构建，目标机无需 Node.js。<b>不是全离线安装包</b>，APT 依赖通过网络安装。</p>
+<ul>
+<li>整套文件都在同一目录时，可先执行 <code>sha256sum -c SHA256SUMS</code>。校验值用于检查传输完整性，请使用可信来源。</li>
+<li>预检查：在 .run 命令末尾加 <code>--check</code>。没有 ROS 源时依赖试算会失败，正常安装才会配源。审阅文件用 <code>--extract ./mockway-review</code>，目标必须不存在。</li>
+<li>已有 Jazzy 软件源，可改用 <code>sudo apt install ./mockway-ros2_1.1.0-1_all.deb</code>，完成后运行 <code>mockway build</code>。两种方式二选一。共享主机的每个用户首次使用均要单独构建。</li>
+</ul>
+<pre>mockway doctor
+mockway sim</pre>
+<p><code>doctor</code> 应显示 Jazzy、6 joints、J1 ±3.14 rad、GenericSystem 和 Web。它检查安装文件、功能包、模型和默认插件，不检查真实 CAN 链路。<code>sim</code> 保持在前台，等待服务启动。</p>
+<h2 id="sim">02　第一次控制：仅模拟</h2>
+<p>终端 A 运行 <code>mockway sim</code>，浏览器打开 <a href="http://127.0.0.1:8080/">http://127.0.0.1:8080/</a>。终端 B 执行 <code>mockway status</code>，应看到 joint_state_broadcaster、mockway_group_controller 均为 active，及六个关节的位置。<code>Ctrl+C</code> 结束启动命令。切换模式前等待子进程退出。</p>
+<table><tr><th>入口</th><th>操作和判断</th></tr>
+<tr><td>Overview</td><td>观察模型、关节角、末端位姿。Connected 仅表示网页状态流已连接。commandJoints 与实际角显示相同，errorId 为占位值，不能用来判断硬件故障。</td></tr>
+<tr><td>Motion</td><td>点动关节或末端。先小幅单轴测试，观察方向与停止效果。不要同时运行脚本、键盘点动和 RViz 执行。</td></tr>
+<tr><td>Program</td><td>在 Lua 编辑区执行下方示例。脚本返回 true 表示该次 MoveIt 调用成功，还要看角度反馈。仅使用可信脚本，Lua 有文件与系统访问能力。</td></tr>
+<tr><td>设置</td><td>页面配置文件在 <code>~/.config/mockway-ros2/web.json</code>。不会写入电机参数或改变实机标定。</td></tr>
+</table>
+<pre>SetVelScale(0.1)
+SetAccScale(0.1)
+print(MoveJ({5, 0, 0, 0, 0, 0}))
+print(GetJoints()[1])
+print(MoveNamed("home"))</pre>
+<p>J1 应先接近 5°，再回到 0°。<code>MoveJ</code> 是六个绝对关节角，单位为度，不是相对增量。ROS 关节状态单位为弧度，5° 约为 0.0873 rad。<code>home</code> 是 SRDF 的全零姿态，不是电机寻零。不要在实机上直接运行回零动作。</p>
+<h3>RViz 规划与 Servo 点动</h3>
+<p>关闭 sim 后执行 <code>mockway rviz</code>，同时提供模拟网页与 RViz。MotionPlanning 面板选择 <code>mockway_group</code>，Current State 为起点，在 Joints 面板小幅改变单关节，先 Plan 看预览，确认后在模拟模式 Execute。模型碰撞检查不包含未建模的桌面、线缆或周边人员。</p>
+<figure><img src="../../doc/img/moveit_demo.png" alt="仓库 MoveIt RViz 界面参考"><figcaption>仓库 MoveIt 示例图。界面布局因 RViz 版本而异。</figcaption></figure>
+<p>模拟运行中，在独立终端执行 <code>mockway jog</code>。数字 1–6 选轴，W/S 正反向切换，<b>按键是切换式，松手不一定停止</b>。空格停止点动，Esc 退出，+/− 调速。软件停止不能替代硬件急停。</p>
+<h2 id="arch">03　控制链路与文件</h2>
+<pre>Ubuntu 24.04（Linux） → ROS 2 Jazzy（节点、消息、服务、动作）
+网页 Lua / RViz → MoveIt 2 规划 → FollowJointTrajectory
+键盘 / 点动     → MoveIt Servo → JointTrajectory
+                      ↓
+          mockway_group_controller（位置接口，100 Hz）
+                      ↓
+     GenericSystem 模拟  或  达妙驱动 → USB-CAN → J1…J6
+                      ↓
+          /joint_states → 机器人模型、规划和反馈</pre>
+<table><tr><th>功能包</th><th>主要作用</th></tr>
+<tr><td>mockway_description</td><td>URDF 与 STL。定义连杆、关节轴向、原点、限位和外观。</td></tr>
+<tr><td>moveit_mockway_config</td><td>SRDF、运动学、规划、控制器配置。基座 base_link，末端 link6。关节按 joint1 到 joint6 排列。</td></tr>
+<tr><td>mockway_bringup</td><td>统一启动 move_group、控制器、状态发布、Servo、可选 Web 与 RViz。</td></tr>
+<tr><td>mockway_moveit_servo</td><td>关节与末端增量控制。输入 /servo_node/delta_joint_cmds、/servo_node/delta_twist_cmds。</td></tr>
+<tr><td>mockway_lua_moveit</td><td>本机 Web 与 Lua。POST /api/lua 运行脚本，GET /api/joints 读取状态流。只对可信的本机用户开放，不要代理到网络。</td></tr>
+<tr><td>dmmotor_hardware_interface</td><td>发行版专用达妙二进制串口插件，软件零点换算、位置命令和反馈检查。不同于上游 AT 适配器。</td></tr></table>
+<p>模拟域默认 64，实机位置控制域 65，重力服务域 66，默认限定本机发现。域号不是安全隔离机制。模拟硬件跟随命令，不做动力学仿真。重力服务是独立 ROS 2 节点 mockway_gravity，使用相同 URDF 和软件零点。它在 /mockway/gravity/model 发布 JointState，position 是关节角，effort 是模型力矩，非测量值。补偿直接使用达妙协议，不经过位置控制器。启动器使用进程锁和串口互斥，请先退出其他程序。</p>
+<h2 id="zero">04　实机准备：先查询，再记录</h2>
+<aside>先切断驱动动力并独立支撑机械臂，再进行安装、接线与检查。设备可能在失能或断电后下落。现场必须有独立急停、可靠固定和防坠措施。未经现场负责人确认，不进入使能步骤。</aside>
+<figure><img src="../../doc/img/electrical_topology.png" alt="项目原版 CAN 和电源拓扑"><figcaption>原项目接线示意。设备电压、接头定义和总线配置以实际型号说明书为准。</figcaption></figure>
+<p>协议限定为达妙 USB-CAN（55 AA 帧），串口 921600、8N1，按项目假定 CAN 为 1 Mbit/s，程序不修改适配器总线速率。不是维特 AT，也没有验证 CAN FD。先用厂商助手逐台确认唯一 ID、MIT 模式、Master=0 和量程，随后关闭助手。扫描不能可靠识别重号或电机型号。</p>
+<table><tr><th>关节与 Slave</th><th>假设型号 / 编码量程（非安全上限）</th><th>方向假设</th></tr>
+<tr><td>J1 = 1</td><td>DM_J4310_2EC，±12.5 rad，±30 rad/s，±10 Nm</td><td>+1</td></tr>
+<tr><td>J2 = 2，J3 = 3</td><td>DM4340，±12.5 rad，±8 rad/s，±28 Nm</td><td>+1，−1</td></tr>
+<tr><td>J4–J6 = 4–6</td><td>DM_J4310_2EC，量程同 J1</td><td>+1，+1，+1</td></tr></table>
+<p>任何型号、版本或编码量程不一致（例如 DM-J4340-2EC 与 DM4340），请停在识别阶段，不能只改型号名称。协议编码的 KP/KD 满量程 500 和 5 不代表可用的控制增益。</p>
+<pre>ls -l /dev/serial/by-id/
+ls -l /dev/ttyACM* /dev/ttyUSB*
+mockway scan /dev/ttyACM0</pre>
+<p>将示例路径替换为真实端口，优先使用 /dev/serial/by-id/ 下的稳定路径。Windows COM3 不等于 Linux ttyACM0。WSL 还需单独完成设备透传。串口权限不足时检查 <code>id</code> 和设备所属组，若是 dialout 且有授权，使用 <code>sudo usermod -aG dialout "$USER"</code>，重新登录。不要给串口全局写权限。</p>
+<p>scan 只发 0x7FF 状态查询，显示原始角度 raw、速度、Master、状态和温度。期望 ID 1–6 全部回复，state=0 表示失能，1 表示已使能，其它非零值应按厂商说明排查。无应答先查独占、线序、供电、终端匹配、速率、ID 和适配器协议。不要靠刷固件或反复使能排查。</p>
+<h3>软件零点不是自动寻位</h3>
+<figure><img class="small" src="../../doc/img/calibrate_joint.jpg" alt="关节定位标记对齐示意"><figcaption>局部标记仅供参考，不能据此推断全部六个关节零位。</figcaption></figure>
+<ol><li>对照模拟模型 home 姿态、URDF 关节轴与装配基准，在可靠支撑下对齐全部六轴。六轴必须失能、静止，不能用手替代防坠。</li>
+<li>运行下方采集命令。自动采集 15 轮取中位数，任一轴缺失、已使能、出现故障、速度过大或位置极差超过 0.01 rad 都拒绝保存。不会转动找零，也不改驱动器内部零点。</li>
+<li>逐轴按 URDF 正方向检查读数变化，确认 <code>dir</code>。软件关节角 = dir × (raw − zero)，原始目标 = zero + dir × 关节目标。更换电机、重装、改硬零或跨编码器回绕后要复核。</li></ol>
+<pre>mockway zero /dev/ttyACM0 --at-urdf-zero
+cat ~/.config/mockway-ros2/arm.json</pre>
+<p>文件存在时拒绝覆盖。重新采集前先单独备份、移走旧文件。不得拷贝另一台机械臂的零点。</p>
+<h2 id="gravity">05　网页自动标定与重力补偿</h2>
+<p>使用独立控制台，先关闭 sim、rviz、real 和厂商助手。只在本机打开终端打印的完整 <code>http://127.0.0.1:8081/#…</code> 链接。不要分享会话码、转发端口或在不可信电脑上运行。一次只保留一个操作页面。</p>
+<h3>不接电机练习</h3>
+<pre>mockway gravity</pre>
+<p>点击「读取六轴」，确认模拟零位后「采集零点」。设模拟 J2 为 15°，缩放 0.10，前馈上限 0.20 Nm，点击「预览力矩」，再「开始模拟」。检查六轴理论值和前馈方向，最后「停止补偿」。模拟仅定姿计算，不打开串口、不落盘，不模拟手拖运动或支撑效果。「已发前馈」应为空。</p>
+<h3>实机只读与软件零点</h3>
+<pre>mockway gravity --port /dev/ttyACM0</pre>
+<p>先按 04 节完成接线和支撑，手工对齐零姿态后再勾选确认。自动采样和命令行 zero 使用同一文件，同一拒绝条件。已有零点直接预览即可。预览重新采样，改变参数后必须再次预览。越过 30 秒窗口须重新预览。未核实的方向和量程会导致显示值错误。</p>
+<h3>各列含义</h3>
+<p>关节角 q = dir × (raw − zero)。Pinocchio 按 URDF 计算 g(q)，再乘方向与缩放，按网页上限和各轴 ff_limit 较小者截断。MIT 使用 kp=0，位置字段跟随当前读数，目标速度近零，独立 gravity_kd 提供阻尼。已发值表示成功交换后记录的前馈目标，不是实测力矩。限幅不包含阻尼，不能保证机械臂悬停。</p>
+<h2>05.1　实机补偿授权与停止</h2>
+<aside>仅用于已完成台架验收的设备。先验证急停、防坠、驱动器通信看门狗、机械限位和负载模型。支撑不撤，人员不得进入运动区域。此版本没有现场真机验证，不给出通用上机参数。</aside>
+<p>关闭只读服务。arm.json 基础项按第 06 节确认。旧版配置缺少以下字段时，备份后手动补全。配置中不提供可直接运行的默认实机增益，网页也无法修改签核项。</p>
+<table><tr><th>附加字段</th><th>现场确认值</th></tr>
+<tr><td>每轴 gravity_kd</td><td>MIT 阻尼增益，与位置控制 kd 分开。仅接受 0.002 至 5 的数值，范围不是建议值。</td></tr>
+<tr><td>每轴 ff_limit</td><td>该轴前馈上限 Nm，正值且不超过对应编码量程。网页上限只能进一步压低。</td></tr>
+<tr><td>顶层 gravity 对象</td><td>max_seconds（1 至 3600 秒），max_scale（0.01 至 1），verified（现场签核后才为 true）。基础 verified 也须单独确认。</td></tr></table>
+<pre>mockway gravity --port /dev/ttyACM0 --allow-output</pre>
+<p>终端输入 GRAVITY-6 授权一次，网页预览后再次输入 ENABLE-6。仅当六轴已失能、静止、距零位不超过 0.05 rad 且与预览相差不超过 0.01 rad，才允许启动。目标循环 50 Hz，Python 与普通 Linux 并非硬实时系统。先短时低输出验证，长时运行仍需现场看护，不能自动续期。</p>
+<p>点击停止、页面隐藏、心跳中断约 1 秒、到时、故障、超温、越界或反馈超时都会尝试失能。正常停止前必须确保已承托。掉线、卡死、断电时失能指令可能无法送达。发现异常使用独立硬急停，检查实际失能状态。重新运行必须退出服务并重新授权。</p>
+<h2 id="real">06　实验性实机位置控制</h2>
+<aside>以下入口会使能六个电机，即使还没有点 Execute。未验证急停、限位、断链保护、负载支撑和电机参数时，止于上节。不要在无人看护、手持机械臂或工作区有人时启动。</aside>
+<p>配置文件中 <code>verified</code> 初始为 false，各轴 <code>kp</code>、<code>kd</code> 与 <code>travel</code> 留空。根据现场独立验证的参数填写数值，不提供通用测试增益。travel 是相对零位的对称单侧行程（rad），按两个方向可用行程的较小值留余量，J1、J3 不大于 3.14，其余不大于 6.28，且 |zero| + travel &lt; 12.5。<b>底座总跨度小于一圈</b>，仍要独立限制线束扭转。模型不会自动读取这些更小的现场行程。</p>
+<p>仅在所有 ID、型号、量程、正方向、机械行程、已验证的增益、零位及硬件通信看门狗逐项签核后，将 verified 改为 true。每次启动均需回到校正零位附近并可靠支撑，预检再读七轮。使用有图形显示的本地终端：</p>
+<pre>mockway real --enable-six</pre>
+<p>预检通过后仍需现场输入 <code>ENABLE-6</code>。插件再次检查失能、静止、零位偏差不超过 0.05 rad、六轴应答。启动后只有 RViz 控制入口，网页不开启。先只 Plan，在现场调试规程允许范围内核查完整轨迹再考虑执行。不要依赖规划限位去保护实体。</p>
+<p>反馈超时、越界或跟踪异常时插件会尝试下发失能并报错。断线、进程崩溃或动力故障时命令可能无法到达，失能也会导致坠落。正常停止时先停止轨迹，独立承托并清空工作区，再结束前台程序，按现场流程确认电机失能并隔离动力。异常时使用独立急停及现场应急流程，不依赖键盘、网页或 Ctrl+C。</p>
+<h2 id="fix">07　排错、升级与卸载</h2>
+<table><tr><th>问题</th><th>处理</th></tr>
+<tr><td>找不到 ros-jazzy 包</td><td>确认系统为 noble、网络可达、Universe 与 ROS 软件源有效。检查 noble-updates 和 noble-backports。若 GitHub 不可用，按官方文档配置 ROS 源后重试。</td></tr>
+<tr><td>构建失败 / 混入 Conda</td><td>新开终端，以普通用户执行 mockway build。查看 ~/.local/share/mockway-ros2/jazzy/log/latest_build。内存不足可先设置 MAKEFLAGS=-j1 再构建。不要混用旧工作区。</td></tr>
+<tr><td>网页打不开或没有反馈</td><td>先看启动终端和 mockway status。端口占用时停止旧服务，或用 MOCKWAY_HTTP_PORT=8081 mockway sim 并访问对应地址。RViz 无显示先使用 sim。</td></tr>
+<tr><td>控制器未 active / 规划失败</td><td>检查是否重复启动、控制器反馈缺失、目标超限或碰撞。模拟请从 home 小角度测试。实机保持支撑并查明故障，不反复使能。</td></tr>
+<tr><td>实机未启动</td><td>检查 ~/.config/mockway-ros2/arm.json、USB 端口、设备占用、硬件状态和终端日志。真实硬件使用域 65，mockway status 检查的是模拟域。</td></tr></table>
+<p>源码随包安装在 <code>/usr/share/mockway-ros2/src</code>，命令位于 <code>/usr/bin/mockway</code>。升级前停止程序并备份用户配置，运行新版安装文件。卸载用 <code>sudo apt remove mockway-ros2</code>。用户工作区、校准文件、ROS 软件源和公共依赖均保留，可在确认备份后单独管理。</p>
+</main>
+<footer>项目与图片：<a href="https://github.com/Jelatine/mockway_robotics">Jelatine / mockway_robotics</a> ·
+<a href="https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html">Jazzy 安装</a> ·
+<a href="https://github.com/ros-infrastructure/ros-apt-source">ROS 软件源</a> ·
+<a href="https://moveit.picknik.ai/main/doc/tutorials/getting_started/getting_started.html">MoveIt 2</a> ·
+<a href="https://control.ros.org/jazzy/doc/ros2_control/hardware_interface/doc/mock_components_userdoc.html">模拟硬件说明</a></footer>
+</html>

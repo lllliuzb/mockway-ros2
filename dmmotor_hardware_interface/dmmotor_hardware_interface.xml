@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<library path="dmmotor_hardware_interface">
+  <class name="dmmotor_hardware_interface/DMMototHardwareInterface" type="dmmotor_hardware_interface::DMMototHardwareInterface" base_class_type="hardware_interface::SystemInterface">
+    <description>DaMiao serial USB-CAN, six calibrated axes, MIT position commands only.</description>
+  </class>
+</library>

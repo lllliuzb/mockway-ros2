@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mockway | 标定与重力补偿</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#193136;background:#f5f7f8;font:15px/1.5 system-ui,"Microsoft YaHei",sans-serif}header,main{max-width:1130px;margin:auto;padding:0 28px}
+header{height:78px;display:flex;align-items:center;gap:14px;border-bottom:1px solid #cad7da}
+strong{font-size:22px}small{color:#51666c;font-size:13px}header b{margin-left:auto;color:#007262}
+h1{font-size:25px;margin:24px 0 5px}h2{font-size:17px;margin:0 0 15px}#phase{font-weight:650;color:#006454}
+.line{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+button,input{font:inherit}button{border:1px solid #afc2c7;background:white;color:#1d4045;padding:9px 17px;font-weight:600;border-radius:5px;cursor:pointer}
+button:hover:enabled{border-color:#00665e}button:disabled{opacity:.43;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid #91cceb}
+#start{background:#007365;color:white;border-color:#007365}#stop{background:#b82e2c;color:white;border-color:#b82e2c;min-width:128px}
+#err{color:#9a281e;margin:12px 0;font-weight:600;min-height:23px}
+.scroll{overflow:auto;background:white;border:1px solid #d1dde0;border-radius:6px}
+table{border-collapse:collapse;min-width:775px;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:13px 15px;border-bottom:1px solid #e4ebed;white-space:nowrap}
+th{font-size:13px;color:#546b71;background:#eff3f5}td:first-child,th:first-child{text-align:left}td:first-child{font-weight:650}tbody tr:last-child td{border:0}
+td:nth-child(5){color:#08685e;position:relative}td i{display:block;background:#b1ddd6;height:4px;position:absolute;bottom:4px;left:50%}
+.fields{display:grid;grid-template-columns:2fr 3fr;gap:36px;padding:26px 0}section+section{border-left:1px solid #c9d7db;padding-left:34px}
+.inputs{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:16px}
+input:not([type=checkbox]){width:100%;border:1px solid #acbec3;padding:7px 9px;background:#fff;border-radius:4px;margin-top:6px}
+input[type=checkbox]{accent-color:#007365;width:16px;height:16px;vertical-align:middle}
+label{font-size:14px;display:block}p{margin:10px 0 17px}footer{padding:18px 0;border-top:1px solid #cad7da}
+[hidden]{display:none!important}#mode.live{color:#a73216}
+@media(max-width:800px){.fields{grid-template-columns:1fr;gap:24px}section+section{border:0;padding:0}main,header{padding:0 14px}header small{display:none}h1{font-size:21px}.inputs{grid-template-columns:repeat(2,1fr)}th,td{padding:10px}#stop{min-width:105px}}
+</style>
+<header><strong>Mockway</strong><small>ROS 2　/　Jazzy</small><b id="mode">正在连接</b></header>
+<main>
+<div class="line"><h1>零点标定与重力补偿</h1><button id="stop">停止补偿</button></div>
+<div class="line"><span id="phase">等待数据</span><small id="stats">0.0 s　 0 Hz</small></div>
+<div id="err" role="alert"></div>
+<div class="scroll"><table><thead><tr><th>关节</th><th>原始角 rad</th><th>零点 rad</th><th>关节角 rad</th><th>模型 Nm</th><th>目标前馈 Nm</th><th>已发前馈 Nm</th></tr></thead><tbody></tbody></table></div>
+<div class="fields">
+<section><h2>01　采集软件零点</h2>
+<label><input id="aligned" type="checkbox"> 已可靠支撑、失能并对齐 URDF 零位</label>
+<p id="device"></p>
+<div class="line"><button id="scan">读取六轴</button><button id="zero">采集零点</button></div></section>
+<section><h2>02　重力补偿</h2>
+<div class="inputs">
+<label>缩放系数<input id="scale" type="number" min="0.01" max="1" step="0.01" value="0.10"></label>
+<label>前馈上限 Nm<input id="limit" type="number" min="0.01" max="28" step="0.01" value="0.20"></label>
+<label>时长 s<input id="duration" type="number" min="1" max="3600" step="1" value="10"></label>
+<label id="sim">模拟 J2 角度 °<input id="pose" type="number" min="-60" max="60" value="15"></label>
+<label id="ack" hidden>现场确认 ENABLE-6<input id="confirm" autocomplete="off"></label>
+</div>
+<div class="line"><button id="preview">预览力矩</button><button id="start">开始模拟</button></div></section></div>
+<footer><b>安全状态　</b><span id="guard"></span><p><small>前馈值不含阻尼项，不是实测力矩。网页停止不能替代独立硬件急停。失能后机械臂可能下落。</small></p></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const key=location.hash.slice(1)
+let owner=null, pending=false, previewed=false, connected=false, state={}, last=0
+const rows=Array.from({length:6},(_,i)=>{
+ const row=document.querySelector('tbody').insertRow()
+ row.insertCell().textContent='J'+(i+1)
+ return Array.from({length:6},()=>row.insertCell())
+})
+const headers={'Content-Type':'application/json','X-Session':key}
+function buttons(){
+ const blocked=!connected||pending||state.running
+ for(const id of ['scan','preview','scale','limit','duration','pose','confirm','aligned'])el(id).disabled=blocked
+ el('zero').disabled=blocked||!el('aligned').checked
+ el('start').disabled=blocked||!previewed||Date.now()-last>30000||
+   !!state.port&&(!state.permit||el('confirm').value!=='ENABLE-6')
+}
+function render(s){
+ state=s
+ const live=!!s.port
+ el('mode').textContent=live?(s.running?'实机 · 运行':s.permit?'实机 · 已授权':'实机 · 输出锁定'):'模拟 · 无电机输出'
+ el('mode').classList.toggle('live',live)
+ el('sim').hidden=live
+ el('ack').hidden=!live||!s.permit
+ el('phase').textContent=s.phase
+ el('stats').textContent=Number(s.seconds).toFixed(1)+' s　'+s.hz+' Hz'
+ el('start').textContent=live?'使能并开始补偿':'开始模拟'
+ el('device').textContent=live?s.port+' · 15 轮采样，不覆盖已有文件':'模拟零点只保存在当前会话'
+ el('guard').textContent=live?'手动停止、心跳中断或到时将尝试失能。每次实机启动需重新授权。':'仅计算模型与前馈指令，模拟姿态不会驱动真实电机。'
+ if(s.error)el('err').textContent=s.error
+ rows.forEach((row,i)=>row.forEach((cell,j)=>{
+   const v=j===5?s.sent?.[i]:s.values?.[i]?.[j]
+   cell.textContent=Number.isFinite(v)?v.toFixed(4):'--'
+   if(j===3&&Number.isFinite(v)){
+    const bar=document.createElement('i')
+    bar.style.width=Math.min(47,Math.abs(v)*6)+'%'
+    if(v<0)bar.style.transform='translateX(-100%)'
+    cell.appendChild(bar)
+   }
+ }))
+ if(!s.running)owner=null
+ buttons()
+}
+async function command(name,payload,keepalive=false){
+ const r=await fetch('/'+name,{method:'POST',headers,body:JSON.stringify(payload),keepalive,signal:AbortSignal.timeout(15000)})
+ const data=await r.json()
+ if(!r.ok)throw Error(data.error||'会话无效，请使用本机终端的完整链接')
+ return data
+}
+async function action(name){
+ if(name!=='stop'&&pending)return
+ pending=true
+ previewed=false
+ buttons()
+ el('err').textContent=''
+ try{
+  const body={aligned:el('aligned').checked,confirm:el('confirm').value}
+  for(const id of ['scale','duration','limit','pose'])body[id]=el(id).valueAsNumber
+  const data=await command(name,body)
+  if(name==='preview'){previewed=true;last=Date.now()}
+  if(name==='start'){owner=data.owner;el('confirm').value=''}
+  if(name==='zero')el('aligned').checked=false
+ }catch(e){el('err').textContent=e.message}
+ finally{pending=false;buttons()}
+}
+for(const id of ['scan','zero','preview','start','stop'])el(id).onclick=()=>action(id)
+for(const id of ['scale','duration','limit','pose'])el(id).oninput=()=>{previewed=false;buttons()}
+el('confirm').oninput=el('aligned').onchange=buttons
+async function poll(){
+ try{
+  const r=await fetch('/status',{headers,signal:AbortSignal.timeout(800)})
+  if(!r.ok)throw Error('请使用本机终端打印的完整链接')
+  const s=await r.json()
+  if(!connected)el('err').textContent=''
+  connected=true
+  if(!pending)render(s)
+ }catch(e){connected=false;previewed=false;el('mode').textContent='通信中断';el('err').textContent=e.message;buttons()}
+ setTimeout(poll,250)
+}
+setInterval(()=>{if(owner&&connected&&!document.hidden)command('beat',{owner}).catch(()=>{})},200)
+function stopOnLeave(){if(owner){owner=null;command('stop',{},true).catch(()=>{})}}
+window.addEventListener('pagehide',stopOnLeave)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopOnLeave()})
+buttons()
+poll()
+</script></html>
